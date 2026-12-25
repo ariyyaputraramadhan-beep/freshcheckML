@@ -1,26 +1,70 @@
 from pathlib import Path
-import joblib
-import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
 
 st.set_page_config(page_title="FreshCheck AI", page_icon="🥗", layout="centered")
 
 BASE_DIR = Path(__file__).resolve().parent
-CLF_PATH = BASE_DIR / "freshcheck_clf.joblib"
-META_PATH = BASE_DIR / "freshcheck_meta.joblib"
+DATA_PATH = BASE_DIR / "food_waste_dataset.csv"
+TARGET_COL = "Waste_Level"
+DROP_COLS = ["Inventory_ID", "Date", "Waste_Quantity", "Waste_Reason", TARGET_COL]
 
 
 @st.cache_resource
-def load_artifacts():
-    if not CLF_PATH.exists():
-        raise FileNotFoundError(f"Model tidak ditemukan di: {CLF_PATH}")
-    if not META_PATH.exists():
-        raise FileNotFoundError(f"Metadata tidak ditemukan di: {META_PATH}")
-    return joblib.load(CLF_PATH), joblib.load(META_PATH)
+def load_and_train_model():
+    if not DATA_PATH.exists():
+        raise FileNotFoundError(f"Dataset tidak ditemukan di: {DATA_PATH}")
+
+    df = pd.read_csv(DATA_PATH)
+    X = df.drop(columns=[c for c in DROP_COLS if c in df.columns])
+    y = df[TARGET_COL]
+
+    num_cols = X.select_dtypes(include=["int64", "float64"]).columns.tolist()
+    cat_cols = [c for c in X.columns if c not in num_cols]
+
+    preprocessor = ColumnTransformer(
+        transformers=[
+            (
+                "num",
+                Pipeline([("imputer", SimpleImputer(strategy="median"))]),
+                num_cols,
+            ),
+            (
+                "cat",
+                Pipeline([
+                    ("imputer", SimpleImputer(strategy="most_frequent")),
+                    ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                ]),
+                cat_cols,
+            ),
+        ]
+    )
+
+    model = Pipeline([
+        ("prep", preprocessor),
+        (
+            "clf",
+            HistGradientBoostingClassifier(
+                random_state=42,
+                l2_regularization=1.2233063209765618,
+                learning_rate=0.021271934939549132,
+                max_iter=148,
+                max_leaf_nodes=41,
+                min_samples_leaf=37,
+            ),
+        ),
+    ])
+
+    model.fit(X, y)
+    return model
 
 
-clf, meta = load_artifacts()
+model = load_and_train_model()
 
 st.title("FreshCheck AI")
 st.write("Prediksi tingkat risiko limbah/pembusukan bahan makanan berdasarkan input manual.")
@@ -45,40 +89,6 @@ with st.form("predict_form"):
 
     submitted = st.form_submit_button("Prediksi Waste_Level")
 
-
-def build_features(raw_df: pd.DataFrame, meta_dict: dict) -> np.ndarray:
-    num_cols = meta_dict.get("num_cols", [])
-    cat_cols = meta_dict.get("cat_cols", [])
-    medians = meta_dict.get("medians", {})
-    modes = meta_dict.get("modes", {})
-    categories = meta_dict.get("categories", {})
-
-    num_parts = []
-    for col in num_cols:
-        val = raw_df[col].iloc[0] if col in raw_df.columns else medians.get(col, 0.0)
-        val = medians.get(col, 0.0) if pd.isna(val) else float(val)
-        num_parts.append(val)
-
-    cat_parts = []
-    for col in cat_cols:
-        cats = categories.get(col, [])
-        val = raw_df[col].iloc[0] if col in raw_df.columns else modes.get(col, "")
-        val = "" if pd.isna(val) else str(val)
-        # One-hot encoding sesuai urutan kategori saat metadata dibuat
-        one_hot = [1.0 if c == val else 0.0 for c in cats]
-        cat_parts.extend(one_hot)
-
-    features = np.array(num_parts + cat_parts, dtype=np.float64).reshape(1, -1)
-    expected_n = getattr(clf, "n_features_in_", features.shape[1])
-
-    if features.shape[1] != expected_n:
-        raise ValueError(
-            f"Jumlah fitur ({features.shape[1]}) tidak cocok dengan model ({expected_n}). "
-            "Pastikan encoding di Colab memakai OneHotEncoder dengan urutan yang sama."
-        )
-    return features
-
-
 if submitted:
     input_df = pd.DataFrame([{
         "Purchase_Quantity": purchase_qty,
@@ -94,15 +104,10 @@ if submitted:
         "Donation_Made": donation_made,
     }])
 
-    try:
-        X_feat = build_features(input_df, meta)
-        pred = clf.predict(X_feat)[0]
-        st.subheader(f"Hasil Prediksi: {pred}")
+    pred = model.predict(input_df)[0]
+    st.subheader(f"Hasil Prediksi: {pred}")
 
-        if hasattr(clf, "predict_proba"):
-            probs = clf.predict_proba(X_feat)[0]
-            classes = getattr(clf, "classes_", meta.get("classes", range(len(probs))))
-            prob_df = pd.DataFrame({"Kelas": classes, "Probabilitas": probs})
-            st.dataframe(prob_df, hide_index=True, use_container_width=True)
-    except ValueError as e:
-        st.error(str(e))
+    if hasattr(model, "predict_proba"):
+        probs = model.predict_proba(input_df)[0]
+        prob_df = pd.DataFrame({"Kelas": model.classes_, "Probabilitas": probs})
+        st.dataframe(prob_df, hide_index=True, use_container_width=True)

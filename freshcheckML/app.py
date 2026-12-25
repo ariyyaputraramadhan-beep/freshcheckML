@@ -1,21 +1,26 @@
 from pathlib import Path
 import joblib
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="FreshCheck AI", page_icon="🥗", layout="centered")
 
-MODEL_PATH = Path(__file__).resolve().parent / "freshcheck_hgb_model.joblib"
+BASE_DIR = Path(__file__).resolve().parent
+CLF_PATH = BASE_DIR / "freshcheck_clf.joblib"
+META_PATH = BASE_DIR / "freshcheck_meta.joblib"
 
 
 @st.cache_resource
-def load_model():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"Model tidak ditemukan di: {MODEL_PATH}")
-    return joblib.load(MODEL_PATH)
+def load_artifacts():
+    if not CLF_PATH.exists():
+        raise FileNotFoundError(f"Model tidak ditemukan di: {CLF_PATH}")
+    if not META_PATH.exists():
+        raise FileNotFoundError(f"Metadata tidak ditemukan di: {META_PATH}")
+    return joblib.load(CLF_PATH), joblib.load(META_PATH)
 
 
-model = load_model()
+clf, meta = load_artifacts()
 
 st.title("FreshCheck AI")
 st.write("Prediksi tingkat risiko limbah/pembusukan bahan makanan berdasarkan input manual.")
@@ -40,6 +45,40 @@ with st.form("predict_form"):
 
     submitted = st.form_submit_button("Prediksi Waste_Level")
 
+
+def build_features(raw_df: pd.DataFrame, meta_dict: dict) -> np.ndarray:
+    num_cols = meta_dict.get("num_cols", [])
+    cat_cols = meta_dict.get("cat_cols", [])
+    medians = meta_dict.get("medians", {})
+    modes = meta_dict.get("modes", {})
+    categories = meta_dict.get("categories", {})
+
+    num_parts = []
+    for col in num_cols:
+        val = raw_df[col].iloc[0] if col in raw_df.columns else medians.get(col, 0.0)
+        val = medians.get(col, 0.0) if pd.isna(val) else float(val)
+        num_parts.append(val)
+
+    cat_parts = []
+    for col in cat_cols:
+        cats = categories.get(col, [])
+        val = raw_df[col].iloc[0] if col in raw_df.columns else modes.get(col, "")
+        val = "" if pd.isna(val) else str(val)
+        # One-hot encoding sesuai urutan kategori saat metadata dibuat
+        one_hot = [1.0 if c == val else 0.0 for c in cats]
+        cat_parts.extend(one_hot)
+
+    features = np.array(num_parts + cat_parts, dtype=np.float64).reshape(1, -1)
+    expected_n = getattr(clf, "n_features_in_", features.shape[1])
+
+    if features.shape[1] != expected_n:
+        raise ValueError(
+            f"Jumlah fitur ({features.shape[1]}) tidak cocok dengan model ({expected_n}). "
+            "Pastikan encoding di Colab memakai OneHotEncoder dengan urutan yang sama."
+        )
+    return features
+
+
 if submitted:
     input_df = pd.DataFrame([{
         "Purchase_Quantity": purchase_qty,
@@ -55,10 +94,15 @@ if submitted:
         "Donation_Made": donation_made,
     }])
 
-    pred = model.predict(input_df)[0]
-    st.subheader(f"Hasil Prediksi: {pred}")
+    try:
+        X_feat = build_features(input_df, meta)
+        pred = clf.predict(X_feat)[0]
+        st.subheader(f"Hasil Prediksi: {pred}")
 
-    if hasattr(model, "predict_proba"):
-        probs = model.predict_proba(input_df)[0]
-        prob_df = pd.DataFrame({"Kelas": model.classes_, "Probabilitas": probs})
-        st.dataframe(prob_df, hide_index=True, use_container_width=True)
+        if hasattr(clf, "predict_proba"):
+            probs = clf.predict_proba(X_feat)[0]
+            classes = getattr(clf, "classes_", meta.get("classes", range(len(probs))))
+            prob_df = pd.DataFrame({"Kelas": classes, "Probabilitas": probs})
+            st.dataframe(prob_df, hide_index=True, use_container_width=True)
+    except ValueError as e:
+        st.error(str(e))

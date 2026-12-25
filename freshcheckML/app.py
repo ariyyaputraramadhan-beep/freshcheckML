@@ -1,12 +1,19 @@
+from pathlib import Path
 import joblib
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="FreshCheck AI", page_icon="🥗", layout="centered")
 
+MODEL_PATH = Path(__file__).resolve().parent / "freshcheck_hgb_model.joblib"
+
+
 @st.cache_resource
 def load_model():
-    return joblib.load("freshcheck_hgb_model.joblib")
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(f"Model tidak ditemukan di: {MODEL_PATH}")
+    return joblib.load(MODEL_PATH)
+
 
 model = load_model()
 

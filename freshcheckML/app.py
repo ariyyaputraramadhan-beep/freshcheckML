@@ -7,7 +7,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-st.set_page_config(page_title="FreshCheck AI", page_icon="🥗", layout="centered")
+st.set_page_config(page_title="FreshCheckML", page_icon="🥗", layout="centered")
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "food_waste_dataset.csv"

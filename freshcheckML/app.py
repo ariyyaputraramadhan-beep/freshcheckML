@@ -66,7 +66,7 @@ def load_and_train_model():
 
 model = load_and_train_model()
 
-st.title("FreshCheck AI")
+st.title("FreshCheckML")
 st.write("Prediksi tingkat risiko limbah/pembusukan bahan makanan berdasarkan input manual.")
 
 with st.form("predict_form"):
